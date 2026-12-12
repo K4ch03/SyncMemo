@@ -8,6 +8,7 @@ import UnsetColor from "./UnsetColor";
 import {LineBand,bandColors} from "@/lib/line-band";
 import {memoView} from "@/lib/mobile-navigation";
 import NoteList from "./NoteList";
+import { isNetworkError, retryDelay } from "@/lib/network-error";
 import { incomingDocument } from "@/lib/editor-sync";
 import { useCallback, useEffect, useRef, useState, useId } from "react";
 import { EditorContent, useEditor, type JSONContent } from "@tiptap/react";
@@ -360,38 +361,55 @@ export default function Page() {
     setSavedDates(Object.fromEntries(data.map(n=>[n.id,n.updated_at])));
     setNotes(data);
   };
+  const [reconnecting, setReconnecting] = useState(false);
+  const startup = useRef({ retry: () => {}, useGuest: () => {} });
   useEffect(() => {
     let alive = true;
-    async function init() {
+    let wake = () => {};
+    const show = (data: Note[]) => {
+      apply(data);
+      setSelected(
+        data.find(n => {const view=memoView(window.history.state,window.location.hash);if(view?.kind === "note")return n.id === view.id;try{return !view && n.id === sessionStorage.getItem("linqeditor.activeNote");}catch{return false;}})?.id ??
+        [...data].sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0]?.id ?? null,
+      );
+    };
+    const waitToRetry = (ms: number) => new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      wake = () => { clearTimeout(timer); resolve(); };
+    });
+    async function init(attempt = 0): Promise<void> {
       try {
         const sessionResult = cloud ? await cloud.auth.getSession() : null;
         if (sessionResult?.error) throw sessionResult.error;
         const session = sessionResult?.data.session ?? null;
-        let data: Note[];
         if (session) {
-          const loaded = await Promise.all([remoteAll(), remoteFolders()]);
-          data = loaded[0];
-          if(alive) setFolders(loaded[1]);
+          const [data, loadedFolders] = await Promise.all([remoteAll(), remoteFolders()]);
+          const guests = await local.all();
           if (!alive) return;
+          setFolders(loadedFolders);
           setEmail(session.user.email || session.user.user_metadata?.user_name || "ログイン中");
+          setGuestCount(guests.filter((g) => !data.some((n) => n.id === g.id)).length);
           setMode("cloud");
-          setGuestCount(
-            (await local.all()).filter((g) => !data.some((n) => n.id === g.id))
-              .length,
-          );
+          show(data);
         } else {
-          data = await local.all();
-          if(alive) setFolders(await local.folders());
+          const data = await local.all();
+          const loadedFolders = await local.folders();
           if (!alive) return;
+          setFolders(loadedFolders);
           setMode("guest");
+          show(data);
         }
-        apply(data);
-        setSelected(
-          data.find(n => {const view=memoView(window.history.state,window.location.hash);if(view?.kind === "note")return n.id === view.id;try{return !view && n.id === sessionStorage.getItem("linqeditor.activeNote");}catch{return false;}})?.id ??
-          [...data].sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0]?.id ?? null,
-        );
+        setReconnecting(false);
       } catch (e) {
+        // The saved login is still valid when only the connection failed: keep retrying
+        // instead of dropping a logged-in user into guest mode.
+        if (alive && isNetworkError(e)) {
+          setReconnecting(true);
+          await waitToRetry(retryDelay(attempt));
+          return alive ? init(attempt + 1) : undefined;
+        }
         if (alive) {
+          setReconnecting(false);
           setMode("guest");
           setError(message(e));
           try {
@@ -405,12 +423,38 @@ export default function Page() {
         }
       }
     }
+    const retry = () => wake();
+    const onVisible = () => { if (!document.hidden) wake(); };
+    startup.current = {
+      retry,
+      useGuest: () => {
+        alive = false;
+        wake();
+        void (async () => {
+          try {
+            const data = await local.all();
+            setFolders(await local.folders());
+            show(data);
+          } catch {
+            setError("ブラウザへの保存が利用できません。サイトデータの設定をご確認ください。");
+          }
+          setReconnecting(false);
+          setMode("guest");
+        })();
+      },
+    };
+    window.addEventListener("online", retry);
+    document.addEventListener("visibilitychange", onVisible);
     void init();
     return () => {
       alive = false;
+      wake();
+      window.removeEventListener("online", retry);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);
   function message(e: unknown) {
+    if (isNetworkError(e)) return "サーバーに接続できません。通信状況を確認して、もう一度お試しください。";
     const s =
       e instanceof Error
         ? e.message
@@ -763,16 +807,24 @@ export default function Page() {
             <button className="add-icon" aria-label="メモを作成" title="メモを作成" onClick={()=>add()} disabled={mode === "loading" || busy}><FilePlus2 size={22}/></button>
           </div>
           {error && <div className="sidebar-error" role="alert">{error}</div>}
-          {mode === "loading" ? <p className="list-empty">読み込み中…</p> : <NoteList notes={list} folders={folders} viewMode={sort === "kana" ? "kana" : "folders"} selected={selected} disabled={busy} onAdd={add} onColor={(f,color)=>void setFolderColor(f,color)} onOpen={id=>{setSelected(id);openEditor(id);}} editingFolderId={editingFolderId} onRename={(f,name)=>void renameFolder(f,name)} onCancelRename={()=>setEditingFolderId(null)} onFolder={f=>setEditingFolderId(f.id)} onDeleteFolder={showFolderDialog} onMove={moveNote}/>}
+          {mode === "loading" ? (reconnecting ? <div className="reconnecting" role="status">
+            <p>サーバーに接続できません。自動で再接続しています…</p>
+            <button onClick={() => startup.current.retry()}>今すぐ再接続</button>
+            <button onClick={() => startup.current.useGuest()}>ゲストで続ける</button>
+          </div> : <p className="list-empty">読み込み中…</p>) : <NoteList notes={list} folders={folders} viewMode={sort === "kana" ? "kana" : "folders"} selected={selected} disabled={busy} onAdd={add} onColor={(f,color)=>void setFolderColor(f,color)} onOpen={id=>{setSelected(id);openEditor(id);}} editingFolderId={editingFolderId} onRename={(f,name)=>void renameFolder(f,name)} onCancelRename={()=>setEditingFolderId(null)} onFolder={f=>setEditingFolderId(f.id)} onDeleteFolder={showFolderDialog} onMove={moveNote}/>}
 
         </div>
         {mode === "guest" && <div className="sidebar-warning"><GuestWarning/></div>}
+        {mode === "cloud" && <button className="login-status" aria-label={`ログイン中 ${email === "ログイン中" ? "" : email}`.trim()} title="アカウントを開く" onClick={() => setAccount(true)}>
+          <Cloud size={16} aria-hidden="true"/><span className="login-status-label">ログイン中</span>{email !== "ログイン中" && <span className="login-status-email">{email}</span>}
+        </button>}
       </aside>
       <main className={"workspace " + (!mobile ? "mobile-hidden-editor" : "")} style={singlePane && !mobile ? {display:'none'} : undefined} onFocusCapture={event=>{if(event.target.closest('.title-input, .prose-editor'))setMobile(true);}}>
         <header className="workspace-header">
           <button className="back" aria-label="メモ一覧に戻る" onClick={backToList}><ArrowLeft size={19}/></button>
           <div className="document-actions">
             {mode === "guest" && <div className="header-warning"><GuestWarning/></div>}
+            {mode === "cloud" && <button className="header-login" aria-label="ログイン中" title="ログイン中" onClick={() => setAccount(true)}><Cloud size={18} aria-hidden="true"/></button>}
             {note && <span className="header-updated"><span>最終更新</span><time className="saved-date" dateTime={savedDates[note.id]}>{savedDates[note.id] ? date(savedDates[note.id]) : "—"}</time></span>}
             <span className="save-status" role="status" aria-label={status}>
               {status === "保存しました" ? <Check size={14} aria-hidden="true"/> : status}

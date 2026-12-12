@@ -907,6 +907,8 @@ button svg {
 .note-card.dragging { opacity: .45; }
 .drag-preview { position: fixed; z-index: 100; pointer-events: none; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 6px 12px; border: 1px solid var(--accent); border-radius: 6px; background: var(--panel); box-shadow: 0 5px 20px #0006; }
 .sidebar-error { color: #ffb7a8; padding: 6px; font-size: 12px; overflow-wrap: anywhere; }
+.reconnecting { padding: 12px 8px; font-size: 13px; line-height: 1.6; }
+.reconnecting button { border: 1px solid #825b4e; border-radius: 5px; padding: 4px 8px; margin: 8px 8px 0 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .document-footer { padding-top: 0; padding-bottom: 0; margin-top: 0; margin-bottom: 0; min-height: 0; line-height: 1.2; gap: 2px 8px; }
 .document-footer .guest-warning, .document-footer .guest-warning > button { height: 22px; }
@@ -988,3 +990,11 @@ button svg {
 .document-actions .header-warning .guest-warning > button { display:flex; align-items:center; justify-content:center; padding:0; line-height:1; }
 /* Keep the paragraph band edge fixed while giving its text a small left inset. */
 .prose-editor p[data-band-color] { padding-inline-start: 4px; }
+/* Logged-in indicator: sidebar footer, plus an icon in the note header on phones. */
+.login-status { display:flex; align-items:center; gap:6px; flex-shrink:0; width:100%; min-width:0; padding:8px 14px; border-top:1px solid var(--line); font-size:12px; text-align:left; }
+.login-status:hover { background:#ffffff0b; }
+.login-status svg { color:var(--accent); flex-shrink:0; }
+.login-status-label { color:var(--accent); font-weight:600; flex-shrink:0; }
+.login-status-email { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; opacity:.7; }
+.document-actions .header-login { display:none; color:var(--accent); }
+@media(max-width:700px) { .document-actions .header-login { display:flex; align-items:center; justify-content:center; width:24px; height:24px; padding:0; } }
